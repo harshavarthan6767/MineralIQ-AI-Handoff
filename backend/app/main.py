@@ -501,9 +501,10 @@ def api_assistant_answer(body: AssistantAnswerRequest, request: Request):
         if len(queue) >= 20: raise HTTPException(429, 'Too many assistant requests; please try again shortly')
         queue.append(now)
     import json
+    import re
     from inference.assistant import plan, validate_answer
     from inference.agent import run_agent
-    from inference.provider import provider_for, InferenceError
+    from inference.provider import external_llm_provider, provider_for, InferenceError
     allowed = {'operation', 'record_id', 'organisation', 'mineral', 'stage', 'kind', 'start', 'end', 'relevance'}
     if set(body.context) - allowed:
         raise HTTPException(422, 'Unknown assistant context')
@@ -536,6 +537,58 @@ def api_assistant_answer(body: AssistantAnswerRequest, request: Request):
             'chart': agent_out['chart'],
             'resources': agent_out['resources'],
         }, default=str) + '\n'
+        llm = external_llm_provider()
+        if llm is not None:
+            if agent_out['route'].get('operation') in ('safety_refusal', 'out_of_scope'):
+                yield json.dumps({'type': 'answer', 'text': agent_out['answer'], 'model': 'mineraliq-policy-guard'}) + '\n'
+                return
+            sys_prompt = (
+                'You are MineralIQ, an AI assistant for India critical minerals R&D, patents, trends, and policy gaps. '
+                'Write clear, helpful ChatGPT-style explanations using bullet points and **bold** headings where appropriate. '
+                'Ground every dataset fact or record reference strictly in the provided tool output and cite matching records '
+                'using exact [doc_id] brackets (for example [PAT-LI-001]). Explain chemistry, value-chain, and policy context clearly, '
+                'and never invent dataset counts, patent numbers, or IDs not present in the tool results.'
+            )
+            messages = [{'role': 'system', 'content': sys_prompt}]
+            for h in (body.history or [])[-4:]:
+                if isinstance(h, dict) and h.get('role') in ('user', 'assistant'):
+                    txt = str(h.get('text') or '').strip()
+                    if txt and txt not in ('Thinking…', 'Retrieving evidence…'):
+                        messages.append({'role': h['role'], 'content': txt[:1200]})
+            tool_payload = {
+                'route': agent_out.get('route'),
+                'tool_summary': agent_out.get('answer'),
+                'result': agent_out.get('result') or data.get('result'),
+                'evidence': (agent_out.get('evidence') or data.get('evidence') or [])[:6],
+                'notice': agent_out.get('notice') or data.get('notice'),
+            }
+            messages.append({
+                'role': 'user',
+                'content': f"Question: {body.question}\n\nMineralIQ Tool Evidence:\n{json.dumps(tool_payload, default=str)[:18000]}",
+            })
+            allowed_ids = {
+                str(r.get('id') or r.get('doc_id'))
+                for r in (agent_out.get('evidence') or []) + (data.get('evidence') or [])
+                if isinstance(r, dict) and (r.get('id') or r.get('doc_id'))
+            }
+            try:
+                response = llm.call('generate', {'messages': messages, 'max_new_tokens': 650, 'temperature': 0.25})
+                raw_text = str(response.get('text') or '').strip()
+                clean_text = re.sub(
+                    r'\[([^\]]+)\]',
+                    lambda m: m.group(0) if m.group(1) in allowed_ids else m.group(1),
+                    raw_text,
+                )
+                if clean_text:
+                    yield json.dumps({'type': 'answer', 'text': clean_text, 'model': response.get('model')}) + '\n'
+                    return
+            except InferenceError:
+                pass
+            if os.getenv('MINERALIQ_AGENT_SYNTHESIS') == '1':
+                yield json.dumps({'type': 'answer', 'text': agent_out['answer'], 'model': 'mineraliq-agent-grounded'}) + '\n'
+            else:
+                yield json.dumps({'type': 'unavailable', 'message': 'Answer generation is unavailable. The retrieved evidence remains available.'}) + '\n'
+            return
         if not data['evidence'] and not data['result'] and not agent_out['evidence']:
             yield json.dumps({'type': 'unavailable', 'message': 'No evidence was found for an answer.'}) + '\n'
             return

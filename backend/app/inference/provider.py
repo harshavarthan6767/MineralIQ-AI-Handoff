@@ -42,7 +42,111 @@ class HTTPProvider:
         return data
 
 
+class OpenAICompatibleProvider:
+    """Adapter for free or hosted OpenAI-compatible chat-completions APIs (Groq, Gemini, OpenRouter, Ollama)."""
+
+    def __init__(self, base_url, api_key='', model='', timeout=45, provider_name='openai-compatible'):
+        self.base_url = base_url.rstrip('/')
+        self.api_key = (api_key or '').strip()
+        self.model = model
+        self.timeout = timeout
+        self.provider_name = provider_name
+
+    def health(self):
+        is_local = 'localhost' in self.base_url or '127.0.0.1' in self.base_url
+        return {
+            'available': bool(self.api_key or is_local),
+            'generation_loaded': True,
+            'provider': self.provider_name,
+            'model': self.model,
+        }
+
+    def call(self, operation, payload):
+        if operation != 'generate':
+            raise ValueError('OpenAICompatibleProvider only supports generate')
+        messages = payload.get('messages')
+        if not messages:
+            messages = [{'role': 'user', 'content': str(payload.get('prompt', ''))}]
+        headers = {
+            'Content-Type': 'application/json',
+            'User-Agent': 'MineralIQ/2.0',
+        }
+        if self.api_key:
+            headers['Authorization'] = 'Bearer ' + self.api_key
+        body = {
+            'model': self.model,
+            'messages': messages,
+            'max_tokens': int(payload.get('max_new_tokens', 600)),
+            'temperature': float(payload.get('temperature', 0.2)),
+        }
+        request = urllib.request.Request(
+            self.base_url + '/chat/completions',
+            data=json.dumps(body).encode('utf-8'),
+            headers=headers,
+            method='POST',
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                data = json.load(response)
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+            raise InferenceError(f'{self.provider_name} API error: {exc}') from exc
+        choices = data.get('choices') if isinstance(data, dict) else None
+        if not choices or not isinstance(choices, list):
+            raise InferenceError(f'{self.provider_name} returned no choices')
+        text = ((choices[0].get('message') or {}).get('content') or '').strip()
+        if not text:
+            raise InferenceError(f'{self.provider_name} returned an empty reply')
+        return {'text': text, 'model': f'{self.provider_name}:{self.model}'}
+
+
+def external_llm_provider():
+    """Return an OpenAICompatibleProvider if a free/hosted LLM key or URL is configured."""
+    timeout = float(os.getenv('MINERALIQ_LLM_TIMEOUT', '45'))
+    custom_url = os.getenv('MINERALIQ_LLM_BASE_URL', '').strip()
+    custom_key = os.getenv('MINERALIQ_LLM_API_KEY', '').strip()
+    if custom_url and (custom_key or 'localhost' in custom_url or '127.0.0.1' in custom_url):
+        return OpenAICompatibleProvider(
+            custom_url,
+            custom_key,
+            os.getenv('MINERALIQ_LLM_MODEL', 'llama-3.3-70b-versatile').strip(),
+            timeout=timeout,
+            provider_name='custom-llm',
+        )
+    groq_key = os.getenv('GROQ_API_KEY', '').strip()
+    if groq_key:
+        return OpenAICompatibleProvider(
+            'https://api.groq.com/openai/v1',
+            groq_key,
+            os.getenv('GROQ_MODEL', 'llama-3.3-70b-versatile').strip(),
+            timeout=timeout,
+            provider_name='groq',
+        )
+    gemini_key = os.getenv('GEMINI_API_KEY', '').strip()
+    if gemini_key:
+        return OpenAICompatibleProvider(
+            'https://generativelanguage.googleapis.com/v1beta/openai',
+            gemini_key,
+            os.getenv('GEMINI_MODEL', 'gemini-2.0-flash').strip(),
+            timeout=timeout,
+            provider_name='gemini',
+        )
+    openrouter_key = os.getenv('OPENROUTER_API_KEY', '').strip()
+    if openrouter_key:
+        return OpenAICompatibleProvider(
+            'https://openrouter.ai/api/v1',
+            openrouter_key,
+            os.getenv('OPENROUTER_MODEL', 'meta-llama/llama-3.3-70b-instruct:free').strip(),
+            timeout=timeout,
+            provider_name='openrouter',
+        )
+    return None
+
+
 def provider_for(kind):
+    if kind == 'assistant':
+        ext = external_llm_provider()
+        if ext is not None:
+            return ext
     prefix = 'MINERALIQ_' + kind.upper()
     endpoint = os.getenv(prefix + '_ENDPOINT', os.getenv('MINERALIQ_INFERENCE_ENDPOINT', 'http://inference:8010'))
     return HTTPProvider(endpoint, os.getenv(prefix + '_TOKEN', os.getenv('MINERALIQ_INFERENCE_TOKEN', '')),

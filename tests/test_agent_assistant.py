@@ -258,3 +258,48 @@ def test_casual_followup_about_and_many_patents_ranking():
     assert t3["chart"] is not None
     assert "lithium" in t3["answer"].lower()
     assert "4" in t3["answer"]
+
+
+def test_external_free_llm_provider_env_detection_and_stream(monkeypatch):
+    from inference.provider import OpenAICompatibleProvider, external_llm_provider
+
+    for var in ("MINERALIQ_LLM_BASE_URL", "MINERALIQ_LLM_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    assert external_llm_provider() is None
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-test")
+    p_or = external_llm_provider()
+    assert p_or is not None and p_or.provider_name == "openrouter"
+
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-test")
+    p_gem = external_llm_provider()
+    assert p_gem is not None and p_gem.provider_name == "gemini"
+
+    monkeypatch.setenv("GROQ_API_KEY", "groq-test")
+    p_groq = external_llm_provider()
+    assert p_groq is not None and p_groq.provider_name == "groq"
+
+    monkeypatch.setenv("MINERALIQ_LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    p_custom = external_llm_provider()
+    assert p_custom is not None and p_custom.provider_name == "custom-llm"
+    monkeypatch.delenv("MINERALIQ_LLM_BASE_URL", raising=False)
+
+    monkeypatch.setattr(
+        OpenAICompatibleProvider,
+        "call",
+        lambda self, op, payload: {
+            "text": "Spodumene acid roasting extracts **Li2CO3** cleanly [PAT-LI-001], unlike unverified ref [FAKE-999].",
+            "model": "groq:llama-3.3-70b-versatile",
+        },
+    )
+    client = TestClient(api.app)
+    resp = client.post(
+        "/assistant/answer",
+        json={"question": "explain lithium extraction", "live_tools": False},
+    )
+    assert resp.status_code == 200
+    events = [json.loads(line) for line in resp.text.splitlines() if line.strip()]
+    ans = next(e for e in events if e["type"] == "answer")
+    assert ans["model"].startswith("groq:")
+    assert "[PAT-LI-001]" in ans["text"]
+    assert "[FAKE-999]" not in ans["text"]

@@ -139,6 +139,15 @@ def external_llm_provider():
             timeout=timeout,
             provider_name='openrouter',
         )
+    nvidia_key = os.getenv('NVIDIA_API_KEY', '').strip()
+    if nvidia_key:
+        return OpenAICompatibleProvider(
+            'https://integrate.api.nvidia.com/v1',
+            nvidia_key,
+            os.getenv('NVIDIA_MODEL', 'meta/llama-3.3-70b-instruct').strip(),
+            timeout=timeout,
+            provider_name='nvidia',
+        )
     return None
 
 

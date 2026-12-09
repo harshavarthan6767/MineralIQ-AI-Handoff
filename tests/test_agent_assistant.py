@@ -263,9 +263,14 @@ def test_casual_followup_about_and_many_patents_ranking():
 def test_external_free_llm_provider_env_detection_and_stream(monkeypatch):
     from inference.provider import OpenAICompatibleProvider, external_llm_provider
 
-    for var in ("MINERALIQ_LLM_BASE_URL", "MINERALIQ_LLM_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
+    for var in ("MINERALIQ_LLM_BASE_URL", "MINERALIQ_LLM_API_KEY", "NVIDIA_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     assert external_llm_provider() is None
+
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test")
+    p_nv = external_llm_provider()
+    assert p_nv is not None and p_nv.provider_name == "nvidia"
+    assert p_nv.base_url == "https://integrate.api.nvidia.com/v1"
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-test")
     p_or = external_llm_provider()

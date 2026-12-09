@@ -1,9 +1,32 @@
 """Server-only, configurable inference transport shared by local and remote services."""
 import json
 import os
+import pathlib
 import re
 import urllib.error
 import urllib.request
+
+_DOTENV_LOADED = False
+
+
+def _load_dotenv():
+    """Load non-empty KEY=VALUE entries from repo-root `.env` once (skip in CI/pytest)."""
+    global _DOTENV_LOADED
+    if _DOTENV_LOADED or os.getenv('PYTEST_CURRENT_TEST'):
+        return
+    _DOTENV_LOADED = True
+    env_path = pathlib.Path(__file__).resolve().parents[3] / '.env'
+    if not env_path.is_file():
+        return
+    for raw in env_path.read_text(encoding='utf-8').splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        k, v = line.split('=', 1)
+        k = k.strip()
+        v = v.strip().strip('"').strip("'")
+        if k and v:
+            os.environ.setdefault(k, v)
 
 
 class InferenceError(Exception):
@@ -148,6 +171,7 @@ class OpenAICompatibleProvider:
 
 def external_llm_provider():
     """Return an OpenAICompatibleProvider if a free/hosted LLM key or URL is configured."""
+    _load_dotenv()
     timeout = float(os.getenv('MINERALIQ_LLM_TIMEOUT', '45'))
     custom_url = os.getenv('MINERALIQ_LLM_BASE_URL', '').strip()
     custom_key = os.getenv('MINERALIQ_LLM_API_KEY', '').strip()

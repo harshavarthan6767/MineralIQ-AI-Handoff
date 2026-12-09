@@ -571,16 +571,21 @@ def api_assistant_answer(body: AssistantAnswerRequest, request: Request):
                 for r in (agent_out.get('evidence') or []) + (data.get('evidence') or [])
                 if isinstance(r, dict) and (r.get('id') or r.get('doc_id'))
             }
+            max_tok = 650 if re.search(r'\b(?:detail|elaborate|deep|comprehensive|compare|why)\b', body.question, re.I) else 420
+            model_tag = f'{llm.provider_name}:{llm.model}'
+            chunks = []
             try:
-                response = llm.call('generate', {'messages': messages, 'max_new_tokens': 650, 'temperature': 0.25})
-                raw_text = str(response.get('text') or '').strip()
+                for chunk in llm.stream_generate({'messages': messages, 'max_new_tokens': max_tok, 'temperature': 0.25}):
+                    chunks.append(chunk)
+                    yield json.dumps({'type': 'delta', 'delta': chunk, 'model': model_tag}) + '\n'
+                raw_text = ''.join(chunks).strip()
                 clean_text = re.sub(
                     r'\[([^\]]+)\]',
                     lambda m: m.group(0) if m.group(1) in allowed_ids else m.group(1),
                     raw_text,
                 )
                 if clean_text:
-                    yield json.dumps({'type': 'answer', 'text': clean_text, 'model': response.get('model')}) + '\n'
+                    yield json.dumps({'type': 'answer', 'text': clean_text, 'model': model_tag}) + '\n'
                     return
             except InferenceError:
                 pass
@@ -605,7 +610,11 @@ def api_assistant_answer(body: AssistantAnswerRequest, request: Request):
                 yield json.dumps({'type': 'answer', 'text': agent_out['answer'], 'model': 'mineraliq-agent-grounded'}) + '\n'
             else:
                 yield json.dumps({'type': 'unavailable', 'message': 'Answer generation is unavailable. The retrieved evidence remains available.'}) + '\n'
-    return StreamingResponse(stream(), media_type='application/x-ndjson')
+    return StreamingResponse(
+        stream(),
+        media_type='application/x-ndjson',
+        headers={'X-Accel-Buffering': 'no', 'Cache-Control': 'no-cache'},
+    )
 
 
 # Serve the built web app when it exists, so a single container answers both

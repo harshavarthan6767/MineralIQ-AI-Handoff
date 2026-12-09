@@ -62,9 +62,7 @@ class OpenAICompatibleProvider:
             'model': self.model,
         }
 
-    def call(self, operation, payload):
-        if operation != 'generate':
-            raise ValueError('OpenAICompatibleProvider only supports generate')
+    def _build_request(self, payload, stream=False):
         messages = payload.get('messages')
         if not messages:
             messages = [{'role': 'user', 'content': str(payload.get('prompt', ''))}]
@@ -77,17 +75,23 @@ class OpenAICompatibleProvider:
         body = {
             'model': self.model,
             'messages': messages,
-            'max_tokens': int(payload.get('max_new_tokens', 600)),
+            'max_tokens': int(payload.get('max_new_tokens', 450)),
             'temperature': float(payload.get('temperature', 0.2)),
+            'stream': bool(stream),
         }
         if self.provider_name == 'nvidia' and os.getenv('NVIDIA_ENABLE_THINKING') != '1':
             body['chat_template_kwargs'] = {'enable_thinking': False}
-        request = urllib.request.Request(
+        return urllib.request.Request(
             self.base_url + '/chat/completions',
             data=json.dumps(body).encode('utf-8'),
             headers=headers,
             method='POST',
         )
+
+    def call(self, operation, payload):
+        if operation != 'generate':
+            raise ValueError('OpenAICompatibleProvider only supports generate')
+        request = self._build_request(payload, stream=False)
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 data = json.load(response)
@@ -101,6 +105,45 @@ class OpenAICompatibleProvider:
         if not text:
             raise InferenceError(f'{self.provider_name} returned an empty reply')
         return {'text': text, 'model': f'{self.provider_name}:{self.model}'}
+
+    def stream_generate(self, payload):
+        """Yield incremental text tokens via SSE from OpenAI-compatible chat/completions."""
+        request = self._build_request(payload, stream=True)
+        in_think = False
+        emitted = 0
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                for raw_line in response:
+                    line = raw_line.decode('utf-8', errors='ignore').strip()
+                    if not line or not line.startswith('data:'):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == '[DONE]':
+                        break
+                    try:
+                        chunk_obj = json.loads(data_str)
+                    except ValueError:
+                        continue
+                    delta = ((chunk_obj.get('choices') or [{}])[0].get('delta') or {}).get('content') or ''
+                    if not delta:
+                        continue
+                    if '<think>' in delta.lower():
+                        in_think = True
+                        delta = re.sub(r'<think>.*', '', delta, flags=re.S | re.I)
+                    if in_think:
+                        if '</think>' in delta.lower():
+                            in_think = False
+                            delta = re.sub(r'.*?</think>', '', delta, flags=re.S | re.I)
+                        else:
+                            continue
+                    if delta:
+                        emitted += 1
+                        yield delta
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+            if not emitted:
+                raise InferenceError(f'{self.provider_name} streaming error: {exc}') from exc
+        if not emitted:
+            raise InferenceError(f'{self.provider_name} streamed no content')
 
 
 def external_llm_provider():

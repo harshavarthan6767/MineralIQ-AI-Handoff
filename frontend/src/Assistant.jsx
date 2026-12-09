@@ -272,10 +272,18 @@ export default function Assistant({ params, navigate }) {
                 : m
             )
           );
+        } else if (value.type === 'delta') {
+          setMessages(old =>
+            old.map(m => {
+              if (m.id !== id) return m;
+              const base = m.streaming ? m.text : '';
+              return { ...m, text: base + (value.delta || ''), model: value.model || m.model, streaming: true };
+            })
+          );
         } else if (value.type === 'answer') {
           setMessages(old =>
             old.map(m =>
-              m.id === id ? { ...m, text: value.text, model: value.model } : m
+              m.id === id ? { ...m, text: value.text, model: value.model, streaming: false } : m
             )
           );
         } else if (value.type === 'unavailable') {

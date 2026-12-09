@@ -291,11 +291,12 @@ def test_external_free_llm_provider_env_detection_and_stream(monkeypatch):
 
     monkeypatch.setattr(
         OpenAICompatibleProvider,
-        "call",
-        lambda self, op, payload: {
-            "text": "Spodumene acid roasting extracts **Li2CO3** cleanly [PAT-LI-001], unlike unverified ref [FAKE-999].",
-            "model": "groq:llama-3.3-70b-versatile",
-        },
+        "stream_generate",
+        lambda self, payload: iter([
+            "Spodumene acid roasting extracts ",
+            "**Li2CO3** cleanly [PAT-LI-001], ",
+            "unlike unverified ref [FAKE-999].",
+        ]),
     )
     client = TestClient(api.app)
     resp = client.post(
@@ -304,6 +305,8 @@ def test_external_free_llm_provider_env_detection_and_stream(monkeypatch):
     )
     assert resp.status_code == 200
     events = [json.loads(line) for line in resp.text.splitlines() if line.strip()]
+    deltas = [e for e in events if e["type"] == "delta"]
+    assert len(deltas) == 3
     ans = next(e for e in events if e["type"] == "answer")
     assert ans["model"].startswith("groq:")
     assert "[PAT-LI-001]" in ans["text"]

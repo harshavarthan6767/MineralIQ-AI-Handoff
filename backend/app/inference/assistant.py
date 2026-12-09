@@ -21,9 +21,9 @@ def _load_taxonomy_patterns():
         "exploration": r"\bexploration\b",
         "mining": r"\bmining\b",
         "beneficiation": r"\bbeneficiation\b",
-        "extraction_refining": r"\b(?:extraction|refining|leaching|hydrometallurg\w*|pyrometallurg\w*)\b",
-        "materials": r"\b(?:materials?|cathode|anode|magnet|ndfeb|lfp|nmc)\b",
-        "recycling": r"\b(?:recycl\w*|black mass)\b",
+        "extraction_refining": r"\b(?:extraction|refining)\b",
+        "materials": r"\bmaterials?\b",
+        "recycling": r"\brecycl\w*\b",
     }
     if not tax_path.exists():
         return minerals, stages
@@ -44,6 +44,11 @@ def _load_taxonomy_patterns():
 
 
 MINERALS, STAGES = _load_taxonomy_patterns()
+STAGE_HINTS = {
+    "recycling": r"\bblack[ -]mass\b",
+    "extraction_refining": r"\b(?:leach\w*|bioleach\w*|hydrometallurg\w*|pyrometallurg\w*|solvent extraction)\b",
+    "materials": r"\b(?:cathodes?|anodes?|magnets?|ndfeb|lfp|nmc|nca)\b",
+}
 
 
 def plan(question, context):
@@ -69,9 +74,11 @@ def plan(question, context):
     if matched_minerals:
         context.setdefault("mineral", matched_minerals[0])
         context["minerals"] = matched_minerals
-    stage_match = next((value for value, pattern in STAGES.items() if re.search(pattern, text, re.I)), None)
-    if stage_match:
-        context["stage"] = stage_match
+    for mapping in (STAGES, STAGE_HINTS):
+        stage_match = next((value for value, pattern in mapping.items() if re.search(pattern, text, re.I)), None)
+        if stage_match:
+            context["stage"] = stage_match
+            break
     years = re.findall(r"\b(20\d{2})\b", text)
     if years:
         today = dt.datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()

@@ -64,13 +64,13 @@ test("directory discovery, profile, linked record and bounded shared activity", 
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.getByRole("button", { name: "Close record" }).click();
   await page
-    .getByRole("button", { name: "Shared patent activity", exact: true })
+    .getByRole("button", { name: "Organisations doing similar work", exact: true })
     .click();
   await expect(
-    page.getByRole("heading", { name: "Comparable activity matrix" }),
+    page.getByRole("heading", { name: "2. Map of all minerals and stages" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "Shared classified patent activity" }),
+    page.getByRole("heading", { name: "3. Find possible partners" }),
   ).toBeVisible();
   await expect(page.locator(".related-grid button").first()).toBeVisible();
   expect(
@@ -115,10 +115,10 @@ test("offline request failure offers retry without blocking the matrix", async (
   await page.route("**/gaps/candidates**", route => route.abort());
   await page.getByRole("link", { name: "Gaps & opportunities", exact: true }).click();
   await expect(
-    page.getByRole("alert").filter({ hasText: "comparable matrix" }),
+    page.getByRole("alert").filter({ hasText: "the comparison could not load" }),
   ).toBeVisible();
   await page.unroute("**/gaps/candidates**");
-  const retry = page.getByRole("alert").filter({ hasText: "comparable matrix" }).getByRole("button", { name: "Retry" });
+  const retry = page.getByRole("alert").filter({ hasText: "the comparison could not load" }).getByRole("button", { name: "Retry" });
   if (await retry.isVisible()) await retry.click({timeout: 2000}).catch(() => {});
   await expect(
     page.getByRole("button", { name: /Lithium, Exploration:/ }),
@@ -263,15 +263,24 @@ test('blinded human review submits only in an isolated database', async ({page,r
 });
 
 
-test("readiness filter, TRL explanation and GIGW tools", async ({ page }) => {
+test("readiness filter, TRL explanation and GIGW tools", async ({ page, request }) => {
+  // Use whichever readiness band the current data actually contains.
+  const summary = await (await request.get("/trl/summary")).json();
+  const bands = {
+    development: ["Testing and scale-up", /TRL [4-6] of 9/],
+    deployment: ["Ready or near ready for use", /TRL [7-9] of 9/],
+    research: ["Early research", /TRL [1-3] of 9/],
+  };
+  const band = Object.keys(bands).find((b) => summary.bands[b] > 0);
+  const [label, level] = bands[band];
   await page.goto("/?page=search");
-  await page.getByRole("combobox", { name: "Readiness" }).selectOption("development");
-  await expect(page).toHaveURL(/trl_band=development/);
+  await page.getByRole("combobox", { name: "Readiness" }).selectOption(band);
+  await expect(page).toHaveURL(new RegExp("trl_band=" + band));
   const first = page.locator(".result").first();
-  await expect(first.locator(".trl-chip")).toContainText("Testing and scale-up");
+  await expect(first.locator(".trl-chip")).toContainText(label);
   await first.locator("h3 a").click();
   const dialog = page.getByRole("dialog", { name: "Record detail" });
-  await expect(dialog.getByRole("heading", { name: /Technology readiness: TRL [4-6] of 9/ })).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: level })).toBeVisible();
   await expect(dialog.locator(".trl-scale [aria-current=step]")).toHaveCount(1);
   await dialog.getByRole("button", { name: "Close record" }).click();
 

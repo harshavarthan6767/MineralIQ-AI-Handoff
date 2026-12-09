@@ -21,6 +21,30 @@ def tokenize(text):
     return _TOKEN.findall((text or "").lower())
 
 
+_LITHIUM, _RARE_EARTH = ("lithium",), ("rare", "earth")
+SYNONYMS = {
+    **dict.fromkeys(("li2co3", "lioh", "licl", "li2o", "licoo2", "lifepo4", "lfp",
+                     "spodumene", "lepidolite", "petalite"), (_LITHIUM,)),
+    **dict.fromkeys(("ndfeb", "nd2fe14b", "nd2o3", "ndpr"), (("neodymium",), _RARE_EARTH)),
+    "dy2o3": (("dysprosium",), _RARE_EARTH),
+    **dict.fromkeys(("monazite", "bastnaesite", "bastnasite", "ree", "reo"), (_RARE_EARTH,)),
+    **dict.fromkeys(("coso4", "co3o4", "cobaltite", "heterogenite"), (("cobalt",),)),
+    **dict.fromkeys(("niso4", "ferronickel", "hpal", "mhp"), (("nickel",),)),
+    **dict.fromkeys(("nmc", "nca"), (("nickel",), ("cobalt",))),
+}
+EXPANSION_WEIGHT = 0.5
+
+
+def expand(tokens):
+    """Synonym word groups for the typed tokens, minus words already typed."""
+    typed, groups = set(tokens), []
+    for t in tokens:
+        for group in SYNONYMS.get(t, ()):
+            if not set(group) <= typed and group not in groups:
+                groups.append(group)
+    return groups
+
+
 class SearchIndex:
     def __init__(self, records, use_rust=None):
         self.records = records
@@ -132,6 +156,7 @@ class SearchIndex:
 
         self._build_py_fields()
         tokens = tokenize(q)
+        groups = expand(tokens)
         hits = []
         advanced = (
             relevance != "all"
@@ -172,11 +197,12 @@ class SearchIndex:
                 continue
             if trl_band and (r.get("trl") or {}).get("band") != trl_band:
                 continue
-            score = sum(WEIGHTS[k] for t in tokens for k in WEIGHTS if t in f[k])
-            if tokens and score == 0:
+            direct = sum(WEIGHTS[k] for t in tokens for k in WEIGHTS if t in f[k])
+            expanded = sum(WEIGHTS[k] for g in groups for k in WEIGHTS if all(t in f[k] for t in g)) if groups else 0
+            if tokens and direct == 0 and expanded == 0:
                 continue
-            hits.append((score, r["doc_id"], idx))
-        hits.sort(key=lambda h: (-h[0], h[1]))
+            hits.append((direct, direct + EXPANSION_WEIGHT * expanded, r["doc_id"], idx))
+        hits.sort(key=lambda h: (-h[0], -h[1] if h[0] == 0 else 0, h[2]))
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         return {
             "query": q,
@@ -184,6 +210,6 @@ class SearchIndex:
             "count": len(hits),
             "results": [
                 {**self._templates[idx], "score": round(float(s), 6)}
-                for s, _, idx in hits[max(0, offset) : max(0, offset) + max(1, min(limit, 100))]
+                for _, s, _, idx in hits[max(0, offset) : max(0, offset) + max(1, min(limit, 100))]
             ],
         }

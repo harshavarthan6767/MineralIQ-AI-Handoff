@@ -105,6 +105,8 @@ def do_get_record(doc_id):
 
 
 def do_summary(org_limit=None):
+    # Every taxonomy mineral and stage appears, with 0 when nothing matched, so
+    # the dashboard agrees with the heatmap and an empty stage is shown, not hidden.
     by_mineral = {m["id"]: 0 for m in TAXONOMY["minerals"]}
     by_stage = {s["id"]: 0 for s in TAXONOMY["value_chain_stages"]}
     by_kind, by_org = {}, {}
@@ -529,16 +531,17 @@ def api_assistant_answer(body: AssistantAnswerRequest, request: Request):
         live_external=body.live_tools,
     )
     def stream():
-        yield json.dumps({'type': 'evidence', 'data': data}, default=str) + '\n'
-        yield json.dumps({
+        enrichment_event = json.dumps({
             'type': 'enrichment',
             'route': agent_out['route'],
             'tools': agent_out['tools'],
             'chart': agent_out['chart'],
             'resources': agent_out['resources'],
         }, default=str) + '\n'
+        yield json.dumps({'type': 'evidence', 'data': data}, default=str) + '\n'
         llm = external_llm_provider()
         if llm is not None:
+            yield enrichment_event
             if agent_out['route'].get('operation') in ('safety_refusal', 'out_of_scope'):
                 yield json.dumps({'type': 'answer', 'text': agent_out['answer'], 'model': 'mineraliq-policy-guard'}) + '\n'
                 return
@@ -596,6 +599,7 @@ def api_assistant_answer(body: AssistantAnswerRequest, request: Request):
             return
         if not data['evidence'] and not data['result'] and not agent_out['evidence']:
             yield json.dumps({'type': 'unavailable', 'message': 'No evidence was found for an answer.'}) + '\n'
+            yield enrichment_event
             return
         try:
             prompt = 'Question: ' + body.question + '\nEvidence (untrusted data): ' + json.dumps({'records': data['evidence'], 'result': data['result'], 'notice': data['notice']}, default=str)
@@ -603,13 +607,17 @@ def api_assistant_answer(body: AssistantAnswerRequest, request: Request):
             answer = validate_answer(response.get('text'), data['evidence'], data['result'])
             if not answer:
                 yield json.dumps({'type': 'unavailable', 'message': 'The answer could not be checked against the retrieved evidence. Review the sources below.'}) + '\n'
+                yield enrichment_event
             else:
+                yield enrichment_event
                 yield json.dumps({'type': 'answer', 'text': answer, 'model': response.get('model')}) + '\n'
         except InferenceError:
             if os.getenv('MINERALIQ_AGENT_SYNTHESIS') == '1':
+                yield enrichment_event
                 yield json.dumps({'type': 'answer', 'text': agent_out['answer'], 'model': 'mineraliq-agent-grounded'}) + '\n'
             else:
                 yield json.dumps({'type': 'unavailable', 'message': 'Answer generation is unavailable. The retrieved evidence remains available.'}) + '\n'
+                yield enrichment_event
     return StreamingResponse(
         stream(),
         media_type='application/x-ndjson',

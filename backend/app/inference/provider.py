@@ -1,6 +1,7 @@
 """Server-only, configurable inference transport shared by local and remote services."""
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 
@@ -79,6 +80,8 @@ class OpenAICompatibleProvider:
             'max_tokens': int(payload.get('max_new_tokens', 600)),
             'temperature': float(payload.get('temperature', 0.2)),
         }
+        if self.provider_name == 'nvidia' and os.getenv('NVIDIA_ENABLE_THINKING') != '1':
+            body['chat_template_kwargs'] = {'enable_thinking': False}
         request = urllib.request.Request(
             self.base_url + '/chat/completions',
             data=json.dumps(body).encode('utf-8'),
@@ -93,7 +96,8 @@ class OpenAICompatibleProvider:
         choices = data.get('choices') if isinstance(data, dict) else None
         if not choices or not isinstance(choices, list):
             raise InferenceError(f'{self.provider_name} returned no choices')
-        text = ((choices[0].get('message') or {}).get('content') or '').strip()
+        raw_text = (choices[0].get('message') or {}).get('content') or ''
+        text = re.sub(r'<think>.*?</think>', '', raw_text, flags=re.S | re.I).strip()
         if not text:
             raise InferenceError(f'{self.provider_name} returned an empty reply')
         return {'text': text, 'model': f'{self.provider_name}:{self.model}'}
@@ -144,7 +148,7 @@ def external_llm_provider():
         return OpenAICompatibleProvider(
             'https://integrate.api.nvidia.com/v1',
             nvidia_key,
-            os.getenv('NVIDIA_MODEL', 'meta/llama-3.3-70b-instruct').strip(),
+            os.getenv('NVIDIA_MODEL', 'nvidia/nemotron-3.5-super-vl-120b-a12b').strip(),
             timeout=timeout,
             provider_name='nvidia',
         )
